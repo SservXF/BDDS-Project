@@ -1,0 +1,146 @@
+Étape 0 : La Modélisation (Pré-requis indispensable)
+Avant de faire des requêtes, il faut que votre graphe ressemble à quelque chose. Pour le transport (format GTFS), le modèle standard est simple :
+
+Noeuds (Nodes) : Station (ou Stop). Propriétés : nom, lat, lon.
+
+Relations (Edges) : LIAISON (ou TRIP). Propriétés : duree, distance, mode (Bus, RER...), heure_depart.
+
+Étape 1 : Les requêtes "Intraitables" (Le cœur théorique)
+L'article mentionne que certaines requêtes "tuent" la base de données (timeout). Vous devez les reproduire sur votre graphe, puis les "réparer" avec Cypher 25.
+
+Action concrète à faire :
+
+Implémentez le problème "Subset Sum" (Somme exacte) :
+
+Le scénario : "Trouver un trajet entre Châtelet et La Défense dont la somme exacte des temps de trajet est de 42 minutes."
+
+En Cypher 5 (à tester) : Écrivez une requête qui cherche tous les chemins (MATCH p=(a)-[*]->(b)) et utilise reduce dans le WHERE pour sommer la propriété duree et vérifier si somme == 42.
+
+Observation : Regardez si ça plante ou si c'est lent.
+
+En Cypher 25 (la correction) : Réécrivez-la en utilisant un Quantified Path Pattern (QPP) pour filtrer les chemins aberrants plus tôt.
+
+Implémentez le problème "Hamiltonian Path" (Visite complète) :
+
+Le scénario : Sélectionnez un petit sous-ensemble de stations (ex: 10 stations touristiques). Demandez un chemin qui passe par toutes ces stations une et une seule fois.
+
+En Cypher 5 : Utilisez nodes(p) et size() pour vérifier l'unicité et la présence de la liste.
+
+En Cypher 25 : Essayez d'écrire une version optimisée (bien que ce problème reste dur mathématiquement, Cypher 25 permet d'élaguer les branches mortes plus vite).
+
+Étape 2 : La "Propriété Croissante" (Demandé explicitement)
+Le sujet exige : "considérez une requête filtrant des chemins tels que la valeur de cette propriété soit croissante... utilisez NOT EXISTS pour Cypher 5 et allReduce pour Cypher 25".
+
+Action concrète à faire :
+
+Le scénario : "Je veux un trajet où je ne fais pas de retour dans le temps". Si vous avez une propriété heure_depart sur vos arêtes, l'heure de l'arête suivante doit être supérieure à l'heure de l'arête précédente.
+
+Version Cypher 5 (Le défi) : Vous devez dire : "Donne-moi un chemin où il N'EXISTE PAS deux relations consécutives (r1, r2) telles que r2.heure < r1.heure".
+
+Cypher
+
+MATCH p = (start)-[*]->(end)
+WHERE NOT EXISTS {
+    // Logique pour trouver une paire d'arêtes qui viole la règle
+}
+Version Cypher 25 : Utilisez la nouvelle fonction allReduce qui permet de parcourir le chemin et de vérifier "à la volée" que la valeur augmente.
+
+Étape 3 : Les Quantified Path Patterns (QPP)
+Le sujet demande : "une requête Cypher 25 [...] qu'il vous semblerait difficile d'écrire sans cette fonctionnalité".
+
+Action concrète à faire :
+
+Le scénario "Complexe" : Imaginez une requête multimodale spécifique.
+
+"Je veux partir d'une station, faire exactement 2 trajets en Métro, puis enchainer entre 3 et 5 trajets en Bus, et finir par du RER."
+
+Pourquoi c'est votre exemple parfait :
+
+En Cypher 5, dire "3 à 5 fois du Bus" au milieu d'un chemin mixte est un enfer syntaxique (il faut enchainer des MATCH).
+
+En Cypher 25, cela s'écrit naturellement : ((:Station)-[:METRO]->(:Station)){2} ((:Station)-[:BUS]->(:Station)){3,5} ...
+
+Étape 4 : Le match SQL vs Neo4j
+Le sujet demande : "proposez au moins une requête SQL récursive [...] dont vous comparerez l'efficacité".
+
+Action concrète à faire :
+
+Prenez votre requête de recherche de chemin (par exemple "Tous les trajets possibles de A à B en moins de 5 correspondances").
+
+Lancez-la dans Neo4j (Cypher). Notez le temps (PROFILE).
+
+Écrivez la même chose en SQL dans PostgreSQL avec WITH RECURSIVE.
+
+C'est souvent là que les étudiants gagnent des points : montrez que pour trouver un chemin complexe, SQL doit faire des jointures récursives coûteuses, alors que le graphe "navigue" simplement.
+
+Résumé de votre plan de travail immédiat :
+Import : Chargez un petit bout de données (ex: juste Paris intra-muros pour commencer) dans Neo4j et Postgres.
+
+Codez la requête "Propriété Croissante" (c'est la plus technique exigée par le prof).
+
+Codez la requête "QPP Multimodal" (Métro -> Bus -> RER).
+
+Faites les comparatifs de temps et capturez les plans d'exécution (EXPLAIN / PROFILE).
+
+
+
+Début du rapport : 
+
+Bagneux :  IDFM:monomodalStopPlace:44493
+
+La défense : IDFM:monomodalStopPlace:470549
+
+
+MATCH (start:Stop{stopId:"IDFM:monomodalStopPlace:44493"}), (end:Stop{stopId:"IDFM:monomodalStopPlace:470549"})
+MATCH p = shortestPath((start)-[(:NEXT_STOP|:TRANSFERT)*]->(end))
+RETURN p
+
+
+CYPHER 25
+MATCH (start:Stop{stopId:"IDFM:monomodalStopPlace:44493"}), (end:Stop{stopId:"IDFM:monomodalStopPlace:470549"})
+// Syntaxe GQL : on demande explicitement "SHORTEST 1" chemin
+MATCH p = SHORTEST 1 (start)-[:NEXT_STOP+]->(end)
+RETURN p
+
+En cypher 5
+MATCH (start:Stop{stopId:"IDFM:monomodalStopPlace:44493"}), (end:Stop{stopId:"IDFM:monomodalStopPlace:470549"})
+MATCH p = (start)-[:NEXT_STOP*]->(end)
+// On calcule le poids total du chemin
+WITH p, reduce(totalTime = 0, r IN relationships(p) | totalTime + r.synthetic_time_min) AS duration
+// On trie par durée et on prend le premier
+ORDER BY duration ASC
+LIMIT 1
+RETURN p, duration
+
+
+En cypher, on ne peut pas améliorer les perfs de cette requete, il faut utiliser gds
+
+
+Avec call
+
+CALL gds.graph.project(
+    'mon_graphe_transport', 
+    'Stop', 
+    {
+        NEXT_STOP: { properties: 'synthetic_time_min' }
+    }
+)
+
+
+MATCH (start:Stop{stopId:"IDFM:monomodalStopPlace:44493"}), (end:Stop{stopId:"IDFM:monomodalStopPlace:470549"})
+
+CALL gds.shortestPath.dijkstra.stream('mon_graphe_transport', {
+    sourceNode: start,
+    targetNode: end,
+    relationshipWeightProperty: 'synthetic_time_min'
+})
+YIELD totalCost, nodeIds, costs
+
+RETURN 
+    totalCost AS Duree_Totale_Min,
+    size(nodeIds) AS Nombre_Arrets,
+    [id IN nodeIds | gds.util.asNode(id).nom] AS Noms_Stations
+
+
+Nous cherchons un long trajet (entre 5 et 10 arrêts) composé uniquement de sauts très courts (moins de 2 minutes). 
+C'est typiquement le genre de requête qui fait exploser un graphe dense si elle est mal exécutée.
