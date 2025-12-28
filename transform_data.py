@@ -320,7 +320,6 @@ def main():
                     "from": a["stop_id"],
                     "to": b["stop_id"],
                     "routeId": route_id,
-                    "branchId": branch_id,
                     "segment_index": i,
                     "distance_km": dist,
                     "synthetic_time_min": synthetic_time_min
@@ -330,15 +329,19 @@ def main():
                     "from": b["stop_id"],
                     "to": a["stop_id"],
                     "routeId": route_id,
-                    "branchId": branch_id,
                     "segment_index": i,
                     "distance_km": dist,
                     "synthetic_time_min": synthetic_time_min
                 })
 
+    next_stop_df = pd.DataFrame(next_rows)
+
+    # Pour une même ligne, on ne garde qu'un NEXT_STOP par couple (from, to)
+    # en conservant la distance minimale
     next_stop_df = (
-        pd.DataFrame(next_rows)
-        .drop_duplicates(subset=["from", "to", "routeId", "branchId"])
+        next_stop_df
+        .sort_values("distance_km")
+        .drop_duplicates(subset=["from", "to", "routeId"])
     )
 
     next_stop_df.to_csv(OUTPUT_DIR / "next_stop.csv", index=False)

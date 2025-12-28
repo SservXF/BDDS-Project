@@ -91,10 +91,7 @@ MERGE (s)-[:LOCATED_IN]->(c);
 LOAD CSV WITH HEADERS FROM 'file:///next_stop.csv' AS row
 MATCH (a:Stop {stopId: row.from})
 MATCH (b:Stop {stopId: row.to})
-MERGE (a)-[r:NEXT_STOP {
-    routeId: row.routeId,
-    branchId: toInteger(row.branchId)
-}]->(b)
+MERGE (a)-[r:NEXT_STOP {routeId: row.routeId}]->(b)
 SET
   r.segment_index = toInteger(row.segment_index),
   r.distance_km = toFloat(row.distance_km),
