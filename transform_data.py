@@ -7,6 +7,8 @@ from urllib import request
 from shapely import wkt
 from shapely.ops import nearest_points
 from shapely.geometry import shape, Point
+from shapely.geometry import Point, LineString
+from shapely.ops import nearest_points
 import re
 
 import pandas as pd
@@ -72,31 +74,9 @@ def resolve_data_file(cli_path: Optional[str], default_name: str, url: str, labe
     download_file(url, path)
     return path
 
-def parse_shape(value):
-    """Supporte WKT ou GeoJSON."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    txt = value.strip()
-    # Essai WKT direct
-    try:
-        return wkt.loads(txt)
-    except Exception:
-        pass
-    # Essai GeoJSON
-    try:
-        obj = json.loads(txt)
-        if isinstance(obj, str):
-            return wkt.loads(obj)
-        if isinstance(obj, dict) and obj.get("coordinates"):
-            return shape(obj)
-    except Exception:
-        pass
-    return None
-
-def norm_name(name: str) -> str:
-    if not isinstance(name, str):
-        return ""
-    return re.sub(r"\s+", " ", name.strip().lower())
+def project_stop_on_line(stop_point, line):
+    projected = line.project(stop_point)
+    return projected
 
 def main():
     parser = argparse.ArgumentParser(description="Génère les CSV Neo4j pour IDFM")
@@ -108,148 +88,319 @@ def main():
     routes_path = resolve_data_file(args.routes, ROUTES_FILE, ROUTES_URL, "routes")
 
     stops_df = pd.read_csv(stops_path, sep=";", low_memory=False)
-    routes_df = pd.read_csv(routes_path, sep=";", low_memory=False).rename(columns={"ID": "route_id"})
-    stops_df["name_key"] = stops_df["stop_name"].apply(norm_name)
+    routes_df = pd.read_csv(routes_path, sep=";", low_memory=False)
 
     # =========================
     # NODES
     # =========================
 
-    # ================ STATIONS (fusion des quais homonymes proches)
-    clusters = []
-    stop_to_station = {}
-
-    for name_key, g in stops_df.groupby("name_key"):
-        for _, row in g.iterrows():
-            assigned = False
-            for c in clusters:
-                if c["name_key"] != name_key:
-                    continue
-                if haversine(row.stop_lon, row.stop_lat, c["lon"], c["lat"]) <= MERGE_DISTANCE_KM:
-                    # mise à jour du centroïde
-                    n = c["count"] + 1
-                    c["lon"] = (c["lon"] * c["count"] + row.stop_lon) / n
-                    c["lat"] = (c["lat"] * c["count"] + row.stop_lat) / n
-                    c["count"] = n
-                    stop_to_station[row.stop_id] = c["stationId"]
-                    assigned = True
-                    break
-            if not assigned:
-                sid = f"{name_key}_{len([x for x in clusters if x['name_key']==name_key])}"
-                clusters.append({
-                    "stationId": sid,
-                    "name": row.stop_name,
-                    "name_key": name_key,
-                    "lon": row.stop_lon,
-                    "lat": row.stop_lat,
-                    "commune": row.Nom_commune,
-                    "insee": row.Code_insee,
-                    "count": 1
-                })
-                stop_to_station[row.stop_id] = sid
-
-    stations_nodes = pd.DataFrame(clusters)[["stationId","name","lon","lat","commune","insee"]]
-    stations_nodes.to_csv(OUTPUT_DIR / "stations.csv", index=False)
-
-    # Routes (inchangé)
-    routes_nodes = (stops_df[[ "route_id","route_long_name","shortName","mode","OperatorName" ]]
+    # ---- Stops
+    stops_nodes = (
+        stops_df[[
+            "stop_id",
+            "stop_name",
+            "stop_lat",
+            "stop_lon",
+            "Nom_commune",
+            "Code_insee"
+        ]]
         .drop_duplicates()
-        .rename(columns={"route_id":"routeId","route_long_name":"longName","OperatorName":"operator"}))
+        .rename(columns={
+            "stop_id": "stopId",
+            "stop_name": "name",
+            "stop_lat": "lat",
+            "stop_lon": "lon",
+            "Nom_commune": "commune",
+            "Code_insee": "insee"
+        })
+    )
+
+    stops_nodes.to_csv(OUTPUT_DIR / "stops.csv", index=False)
+
+    # ---- Stations (regroupement des stops par nom + commune)
+    stations = (
+        stops_nodes
+        .groupby(["name", "commune", "insee"])
+        .agg({
+            "lat": "mean",
+            "lon": "mean"
+        })
+        .reset_index()
+    )
+
+    stations["stationId"] = (
+        stations["name"].astype(str)
+        + "_"
+        + stations["insee"].fillna("").astype(str)
+    )
+
+    stations.to_csv(OUTPUT_DIR / "stations.csv", index=False)
+
+    # ---- Routes
+    routes_nodes = (
+        stops_df[[
+            "route_id",
+            "route_long_name",
+            "shortName",
+            "mode",
+            "OperatorName"
+        ]]
+        .drop_duplicates()
+        .rename(columns={
+            "route_id": "routeId",
+            "route_long_name": "longName",
+            "shortName": "shortName",
+            "mode": "mode",
+            "OperatorName": "operator"
+        })
+    )
+
     routes_nodes.to_csv(OUTPUT_DIR / "routes.csv", index=False)
 
-    operators_nodes = routes_nodes[["operator"]].drop_duplicates().rename(columns={"operator":"name"})
+    # ---- Operators
+    operators_nodes = (
+        routes_nodes[["operator"]]
+        .drop_duplicates()
+        .rename(columns={"operator": "name"})
+    )
+
     operators_nodes.to_csv(OUTPUT_DIR / "operators.csv", index=False)
 
-    communes_nodes = stations_nodes[["commune","insee"]].drop_duplicates()
+    # ---- Communes
+    communes_nodes = (
+        stops_nodes[["commune", "insee"]]
+        .drop_duplicates()
+    )
+
     communes_nodes.to_csv(OUTPUT_DIR / "communes.csv", index=False)
 
-    # IN_ROUTE entre Station et Route
-    in_route = (
-        stops_df[["stop_id","route_id"]]
-        .drop_duplicates()
-        .assign(stationId=lambda df: df["stop_id"].map(stop_to_station))
-        [["stationId","route_id"]]
-        .drop_duplicates()
-        .rename(columns={"stationId":":START_ID","route_id":":END_ID"})
+    # =========================
+    # RELATIONS
+    # =========================
+
+    # ---- Stop PART_OF Station
+    stop_station = []
+
+    for _, s in stops_nodes.iterrows():
+        station_id = f"{s['name']}_{s['insee']}"
+        stop_station.append({
+            ":START_ID": s["stopId"],
+            ":END_ID": station_id
+        })
+
+    pd.DataFrame(stop_station).to_csv(
+        OUTPUT_DIR / "stop_part_of_station.csv",
+        index=False
     )
-    in_route["order"] = in_route.groupby(":END_ID").cumcount()
+
+
+    # ---- Stop IN Route
+    in_route = (
+        stops_df[[
+            "stop_id",
+            "route_id"
+        ]]
+        .drop_duplicates()
+        .rename(columns={
+            "stop_id": ":START_ID",
+            "route_id": ":END_ID"
+        })
+    )
+
+    in_route["order"] = (
+        in_route
+        .groupby(":END_ID")
+        .cumcount()
+    )
+
     in_route[":TYPE"] = "IN_ROUTE"
+
     in_route.to_csv(OUTPUT_DIR / "in_route.csv", index=False)
 
-    operates = routes_nodes.rename(columns={"operator":":START_ID","routeId":":END_ID"})[[":START_ID",":END_ID"]]
+    # ---- Operator OPERATES Route
+    operates = (
+        routes_nodes
+        .rename(columns={
+            "operator": ":START_ID",
+            "routeId": ":END_ID"
+        })[[":START_ID", ":END_ID"]]
+    )
+
     operates[":TYPE"] = "OPERATES"
     operates.to_csv(OUTPUT_DIR / "operates.csv", index=False)
 
-    located_in = stations_nodes.rename(columns={"stationId":":START_ID","commune":":END_ID"})[[":START_ID",":END_ID"]]
+    # ---- Stop LOCATED_IN Commune
+    located_in = (
+        stops_nodes
+        .rename(columns={
+            "stopId": ":START_ID",
+            "commune": ":END_ID"
+        })[[":START_ID", ":END_ID"]]
+    )
+
     located_in[":TYPE"] = "LOCATED_IN"
     located_in.to_csv(OUTPUT_DIR / "located_in.csv", index=False)
 
-    # ================ NEXT_STOP (stations, aller-retour)
-    routes_geom = routes_df[["route_id","Shape"]].drop_duplicates()
-    routes_geom["geometry"] = routes_geom["Shape"].apply(parse_shape)
-    routes_geom = routes_geom.dropna(subset=["geometry"])
-    geom_by_route = dict(zip(routes_geom["route_id"], routes_geom["geometry"]))
 
-    next_stops = []
-    MIN_SEGMENT_KM = 0.0005
-
-    for route_id, group in stops_df.groupby("route_id"):
-        geom = geom_by_route.get(route_id)
-        if geom is None:
-            continue
-        group = group.sort_values(["stop_lon","stop_lat"]).drop_duplicates(subset=["stop_lon","stop_lat"]).copy()
-        group["offset"] = group.apply(lambda r: geom.project(Point(r.stop_lon, r.stop_lat)), axis=1)
-        group = group.sort_values("offset").reset_index(drop=True)
-
-        cumulative = 0.0
-        for i in range(len(group)-1):
-            s1, s2 = group.iloc[i], group.iloc[i+1]
-            dist = haversine(s1.stop_lon, s1.stop_lat, s2.stop_lon, s2.stop_lat)
-            if dist < MIN_SEGMENT_KM:
-                continue
-            cumulative += dist
-            speed = MODE_SPEED.get(s1.mode, 20)
-            a = stop_to_station[s1.stop_id]
-            b = stop_to_station[s2.stop_id]
-            if a == b:
-                continue
-            for u, v in [(a,b), (b,a)]:  # aller-retour
-                next_stops.append({
-                    ":START_ID": u,
-                    ":END_ID": v,
-                    "routeId": route_id,
-                    "segment_index": i,
-                    "distance_km": dist,
-                    "cumulative_distance_km": cumulative,
-                    "synthetic_time_min": (cumulative / speed) * 60
-                })
-
-    pd.DataFrame(next_stops).to_csv(OUTPUT_DIR / "next_stop.csv", index=False)
-
-    # ================ TRANSFERS entre stations (proches, lignes disjointes)
-    TRANSFER_DISTANCE_THRESHOLD = 0.1
-    TRANSFER_PENALTY_MIN = 5
-
-    # routes par station
-    station_routes = (
-        stops_df.assign(stationId=stops_df["stop_id"].map(stop_to_station))[["stationId","route_id"]]
+    # ---- Mapping route -> mode (pour calcul du temps)
+    route_mode = (
+        stops_df[["route_id", "mode"]]
         .drop_duplicates()
-        .groupby("stationId")["route_id"].apply(set).to_dict()
+        .set_index("route_id")["mode"]
+        .to_dict()
     )
 
-    stations_list = stations_nodes.to_dict(orient="records")
+    # =========================
+    # NEXT_STOP from shapes
+    # =========================
+
+    next_rows = []
+
+    for _, route in routes_df.iterrows():
+        route_id = route["ID"]
+
+        if pd.isna(route["Shape"]):
+            continue
+
+        shape_json = json.loads(route["Shape"])
+
+        if shape_json.get("type") != "MultiLineString":
+            continue
+
+        route_stops = stops_df[stops_df["route_id"] == route_id]
+        if route_stops.empty:
+            continue
+
+        for branch_id, coords in enumerate(shape_json["coordinates"]):
+            line = LineString(coords)
+
+            projected_stops = []
+
+            for _, stop in route_stops.iterrows():
+                stop_point = Point(stop["stop_lon"], stop["stop_lat"])
+                nearest = nearest_points(stop_point, line)[1]
+
+                dist_km = haversine(
+                    stop["stop_lon"], stop["stop_lat"],
+                    nearest.x, nearest.y
+                )
+
+                if dist_km < 0.05:  # 50 m
+                    proj = line.project(stop_point)
+                    projected_stops.append({
+                        "stop_id": stop["stop_id"],
+                        "lat": stop["stop_lat"],
+                        "lon": stop["stop_lon"],
+                        "proj": proj
+                    })
+
+            if len(projected_stops) < 2:
+                continue
+
+            projected_stops.sort(key=lambda x: x["proj"])
+
+            for i in range(len(projected_stops) - 1):
+                a = projected_stops[i]
+                b = projected_stops[i + 1]
+
+                if a["stop_id"] == b["stop_id"]:
+                    continue
+
+                dist = haversine(
+                    a["lon"], a["lat"],
+                    b["lon"], b["lat"]
+                )
+
+                mode = route_mode.get(route_id, "Bus")
+                speed = MODE_SPEED.get(mode, 20)  # km/h par défaut
+
+                synthetic_time_min = (dist / speed) * 60
+
+                next_rows.append({
+                    "from": a["stop_id"],
+                    "to": b["stop_id"],
+                    "routeId": route_id,
+                    "branchId": branch_id,
+                    "segment_index": i,
+                    "distance_km": dist,
+                    "synthetic_time_min": synthetic_time_min
+                })
+
+                next_rows.append({
+                    "from": b["stop_id"],
+                    "to": a["stop_id"],
+                    "routeId": route_id,
+                    "branchId": branch_id,
+                    "segment_index": i,
+                    "distance_km": dist,
+                    "synthetic_time_min": synthetic_time_min
+                })
+
+    next_stop_df = (
+        pd.DataFrame(next_rows)
+        .drop_duplicates(subset=["from", "to", "routeId", "branchId"])
+    )
+
+    next_stop_df.to_csv(OUTPUT_DIR / "next_stop.csv", index=False)
+
+    # =========================
+    # TRANSFER generation
+    # =========================
+
+    TRANSFER_DISTANCE_THRESHOLD = 0.2  # km (200 mètres)
+    TRANSFER_PENALTY_MIN = 5  # minutes
+
     transfers = []
-    for i, s1 in enumerate(stations_list):
-        for s2 in stations_list[i+1:]:
-            dist = haversine(s1["lon"], s1["lat"], s2["lon"], s2["lat"])
+
+    # Préparer un mapping stop -> routes
+    stop_routes = (
+        stops_df[["stop_id", "route_id"]]
+        .drop_duplicates()
+        .groupby("stop_id")["route_id"]
+        .apply(set)
+        .to_dict()
+    )
+
+    stops_list = stops_nodes.to_dict(orient="records")
+
+    for i, s1 in enumerate(stops_list):
+        for s2 in stops_list[i + 1:]:
+
+            # Distance géographique
+            dist = haversine(
+                s1["lon"], s1["lat"],
+                s2["lon"], s2["lat"]
+            )
+
             if dist > TRANSFER_DISTANCE_THRESHOLD:
                 continue
-            if station_routes.get(s1["stationId"], set()).intersection(station_routes.get(s2["stationId"], set())):
-                continue
-            transfers.append({":START_ID": s1["stationId"], ":END_ID": s2["stationId"], "distance_km": dist, "penalty_min": TRANSFER_PENALTY_MIN})
-            transfers.append({":START_ID": s2["stationId"], ":END_ID": s1["stationId"], "distance_km": dist, "penalty_min": TRANSFER_PENALTY_MIN})
 
-    pd.DataFrame(transfers).to_csv(OUTPUT_DIR / "transfer.csv", index=False)
+            routes1 = stop_routes.get(s1["stopId"], set())
+            routes2 = stop_routes.get(s2["stopId"], set())
+
+            # Pas de transfert si mêmes lignes
+            if routes1.intersection(routes2):
+                continue
+
+            transfers.append({
+                ":START_ID": s1["stopId"],
+                ":END_ID": s2["stopId"],
+                "distance_km": dist,
+                "penalty_min": TRANSFER_PENALTY_MIN
+            })
+
+            # relation inverse (graphe orienté)
+            transfers.append({
+                ":START_ID": s2["stopId"],
+                ":END_ID": s1["stopId"],
+                "distance_km": dist,
+                "penalty_min": TRANSFER_PENALTY_MIN
+            })
+
+    transfer_df = pd.DataFrame(transfers)
+    transfer_df.to_csv(OUTPUT_DIR / "transfer.csv", index=False)
+
+    print(f"{len(transfer_df)} relations TRANSFER générées")
 
 
     print("CSV Neo4j générés dans", OUTPUT_DIR)
