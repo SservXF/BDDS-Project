@@ -1,0 +1,104 @@
+// =====================
+// Contraintes unicité
+// =====================
+
+CREATE CONSTRAINT station_id_unique IF NOT EXISTS
+FOR (s:Station)
+REQUIRE s.stationId IS UNIQUE;
+
+CREATE CONSTRAINT route_id_unique IF NOT EXISTS
+FOR (r:Route)
+REQUIRE r.routeId IS UNIQUE;
+
+CREATE CONSTRAINT operator_name_unique IF NOT EXISTS
+FOR (o:Operator)
+REQUIRE o.name IS UNIQUE;
+
+CREATE CONSTRAINT commune_insee_unique IF NOT EXISTS
+FOR (c:Commune)
+REQUIRE c.insee IS UNIQUE;
+
+// =====================
+// Index utiles
+// =====================
+
+CREATE INDEX station_name_index IF NOT EXISTS
+FOR (s:Station)
+ON (s.name);
+
+CREATE INDEX route_mode_index IF NOT EXISTS
+FOR (r:Route)
+ON (r.mode);
+
+CREATE INDEX route_operator_index IF NOT EXISTS
+FOR (r:Route)
+ON (r.operator);
+
+// =====================
+// Import des noeuds
+// =====================
+
+LOAD CSV WITH HEADERS FROM 'file:///stations.csv' AS row
+MERGE (s:Station {stationId: row.stationId})
+SET
+  s.name = row.name,
+  s.lat  = toFloat(row.lat),
+  s.lon  = toFloat(row.lon),
+  s.commune = row.commune,
+  s.insee = row.insee;
+
+LOAD CSV WITH HEADERS FROM 'file:///routes.csv' AS row
+MERGE (r:Route {routeId: row.routeId})
+SET
+  r.longName = row.longName,
+  r.shortName = row.shortName,
+  r.mode = row.mode,
+  r.operator = row.operator;
+
+LOAD CSV WITH HEADERS FROM 'file:///operators.csv' AS row
+MERGE (:Operator {name: row.name});
+
+LOAD CSV WITH HEADERS FROM 'file:///communes.csv' AS row
+MERGE (:Commune {
+  name: row.commune,
+  insee: row.insee
+});
+
+// =====================
+// Import des relations
+// =====================
+
+LOAD CSV WITH HEADERS FROM 'file:///in_route.csv' AS row
+MATCH (s:Station {stationId: row.`:START_ID`})
+MATCH (r:Route {routeId: row.`:END_ID`})
+MERGE (s)-[rel:IN_ROUTE]->(r)
+SET rel.order = toInteger(row.order);
+
+LOAD CSV WITH HEADERS FROM 'file:///operates.csv' AS row
+MATCH (o:Operator {name: row.`:START_ID`})
+MATCH (r:Route {routeId: row.`:END_ID`})
+MERGE (o)-[:OPERATES]->(r);
+
+LOAD CSV WITH HEADERS FROM 'file:///located_in.csv' AS row
+MATCH (s:Station {stationId: row.`:START_ID`})
+MATCH (c:Commune {name: row.`:END_ID`})
+MERGE (s)-[:LOCATED_IN]->(c);
+
+LOAD CSV WITH HEADERS FROM 'file:///next_stop.csv' AS row
+MATCH (a:Station {stationId: row.`:START_ID`})
+MATCH (b:Station {stationId: row.`:END_ID`})
+MERGE (a)-[rel:NEXT_STOP]->(b)
+SET
+  rel.routeId = row.routeId,
+  rel.segment_index = toInteger(row.segment_index),
+  rel.distance_km = toFloat(row.distance_km),
+  rel.cumulative_distance_km = toFloat(row.cumulative_distance_km),
+  rel.synthetic_time_min = toFloat(row.synthetic_time_min);
+
+LOAD CSV WITH HEADERS FROM 'file:///transfer.csv' AS row
+MATCH (a:Station {stationId: row.`:START_ID`})
+MATCH (b:Station {stationId: row.`:END_ID`})
+MERGE (a)-[t:TRANSFER]->(b)
+SET
+  t.distance_km = toFloat(row.distance_km),
+  t.penalty_min = toFloat(row.penalty_min);
