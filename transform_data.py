@@ -40,7 +40,9 @@ MODE_SPEED = {
     "RapidTransit": 35,
     "Metro": 35,
     "RER": 45,
-    "Tram": 25
+    "Tramway": 25,
+    "Funicular": 15,
+    "regionalRail": 40
 }
 
 # =========================
@@ -321,8 +323,9 @@ def main():
                     "to": b["stop_id"],
                     "routeId": route_id,
                     "segment_index": i,
+                    "mode": mode,
                     "distance_km": dist,
-                    "synthetic_time_min": synthetic_time_min
+                    "time_min": synthetic_time_min
                 })
 
                 next_rows.append({
@@ -330,8 +333,9 @@ def main():
                     "to": a["stop_id"],
                     "routeId": route_id,
                     "segment_index": i,
+                    "mode": mode,
                     "distance_km": dist,
-                    "synthetic_time_min": synthetic_time_min
+                    "time_min": synthetic_time_min
                 })
 
     next_stop_df = pd.DataFrame(next_rows)
@@ -351,7 +355,7 @@ def main():
     # =========================
 
     TRANSFER_DISTANCE_THRESHOLD = 0.2  # km (200 mètres)
-    TRANSFER_PENALTY_MIN = 5  # minutes
+    WALK_SPEED_KMH = 5  # vitesse à pied moyenne
 
     transfers = []
 
@@ -385,11 +389,14 @@ def main():
             if routes1.intersection(routes2):
                 continue
 
+            # Temps de marche en minutes
+            penalty_min = (dist / WALK_SPEED_KMH) * 60
+
             transfers.append({
                 ":START_ID": s1["stopId"],
                 ":END_ID": s2["stopId"],
                 "distance_km": dist,
-                "penalty_min": TRANSFER_PENALTY_MIN
+                "time_min": penalty_min
             })
 
             # relation inverse (graphe orienté)
@@ -397,7 +404,7 @@ def main():
                 ":START_ID": s2["stopId"],
                 ":END_ID": s1["stopId"],
                 "distance_km": dist,
-                "penalty_min": TRANSFER_PENALTY_MIN
+                "time_min": penalty_min
             })
 
     transfer_df = pd.DataFrame(transfers)

@@ -30,6 +30,10 @@ CREATE INDEX route_operator_index IF NOT EXISTS
 FOR (r:Route)
 ON (r.operator);
 
+CREATE INDEX station_name IF NOT EXISTS
+FOR (s:Station)
+ON (s.name);
+
 LOAD CSV WITH HEADERS FROM 'file:///stops.csv' AS row
 MERGE (s:Stop {stopId: row.stopId})
 SET
@@ -94,8 +98,9 @@ MATCH (b:Stop {stopId: row.to})
 MERGE (a)-[r:NEXT_STOP {routeId: row.routeId}]->(b)
 SET
   r.segment_index = toInteger(row.segment_index),
+  r.mode = row.mode,
   r.distance_km = toFloat(row.distance_km),
-  r.synthetic_time_min = toFloat(row.synthetic_time_min);
+  r.time_min = toFloat(row.time_min);
 
 
 LOAD CSV WITH HEADERS FROM 'file:///transfer.csv' AS row
@@ -104,4 +109,4 @@ MATCH (b:Stop {stopId: row.`:END_ID`})
 MERGE (a)-[t:TRANSFER]->(b)
 SET
   t.distance_km = toFloat(row.distance_km),
-  t.penalty_min = toFloat(row.penalty_min);
+  t.time_min = toFloat(row.time_min);
