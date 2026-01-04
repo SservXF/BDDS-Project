@@ -9,7 +9,7 @@ CREATE TEMP TABLE import_staging (
 );
 
 
-\copy import_staging FROM '../neo4j_csv/stops.csv' WITH (FORMAT CSV, HEADER, DELIMITER ',');
+\copy import_staging FROM 'neo4j_csv/stops.csv' WITH (FORMAT CSV, HEADER, DELIMITER ',');
 
 INSERT INTO stops (
     stop_id, 

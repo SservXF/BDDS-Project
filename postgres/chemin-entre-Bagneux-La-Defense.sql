@@ -27,7 +27,7 @@ WITH RECURSIVE search_path(current_stop_id, path_ids, path_names, depth, total_d
     JOIN search_path sp ON c.start_stop_id = sp.current_stop_id
     
     JOIN stops s ON c.end_stop_id = s.stop_id
-    WHERE sp.depth < 20             
+    WHERE sp.depth < 22            
       AND c.duree_minutes < 10      
       AND NOT c.end_stop_id = ANY(sp.path_ids) 
 )
@@ -38,4 +38,4 @@ SELECT
     total_duration as "Durée Totale (min)"
 FROM search_path
 WHERE current_stop_id = 'IDFM:monomodalStopPlace:470549' -- Votre Arrivée
-  AND depth >= 8;
+  AND depth >= 5;
