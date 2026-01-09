@@ -37,12 +37,13 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 # Vitesse moyenne par mode (km/h)
 MODE_SPEED = {
     "Bus": 20,
-    "RapidTransit": 35,
-    "Metro": 35,
-    "RER": 45,
-    "Tramway": 25,
-    "Funicular": 15,
-    "regionalRail": 40
+    "RapidTransit": 38,
+    "Metro": 32,
+    "LocalTrain": 45,
+    "Tramway": 22,
+    "Funicular": 12,
+    "RailShuttle": 40,
+    "regionalRail": 50
 }
 
 # =========================
@@ -117,9 +118,16 @@ def main():
         })
     )
 
+    stop_station_ids = (
+        stops_nodes["name"].astype(str)
+        + "_"
+        + stops_nodes["insee"].fillna("").astype(str)
+    )
+    stop_station_map = dict(zip(stops_nodes["stopId"], stop_station_ids))
+
     stops_nodes.to_csv(OUTPUT_DIR / "stops.csv", index=False)
 
-    # ---- Stations (regroupement des stops par nom + commune)
+    # ---- Stations (regroupement des stops par nom + commune + insee)
     stations = (
         stops_nodes
         .groupby(["name", "commune", "insee"])
@@ -184,7 +192,7 @@ def main():
     stop_station = []
 
     for _, s in stops_nodes.iterrows():
-        station_id = f"{s['name']}_{s['insee']}"
+        station_id = stop_station_map.get(s["stopId"])
         stop_station.append({
             ":START_ID": s["stopId"],
             ":END_ID": station_id
@@ -257,6 +265,7 @@ def main():
     # =========================
 
     next_rows = []
+    same_station_pairs = set()
 
     for _, route in routes_df.iterrows():
         route_id = route["ID"]
@@ -287,7 +296,7 @@ def main():
                     nearest.x, nearest.y
                 )
 
-                if dist_km < 0.05:  # 50 m
+                if dist_km < 0.001:  # 1 mètre
                     proj = line.project(stop_point)
                     projected_stops.append({
                         "stop_id": stop["stop_id"],
@@ -306,6 +315,12 @@ def main():
                 b = projected_stops[i + 1]
 
                 if a["stop_id"] == b["stop_id"]:
+                    continue
+
+                station_a = stop_station_map.get(a["stop_id"])
+                station_b = stop_station_map.get(b["stop_id"])
+                if station_a and station_b and station_a == station_b:
+                    same_station_pairs.add(tuple(sorted((a["stop_id"], b["stop_id"]))))
                     continue
 
                 dist = haversine(
@@ -354,10 +369,11 @@ def main():
     # TRANSFER generation
     # =========================
 
-    TRANSFER_DISTANCE_THRESHOLD = 0.2  # km (200 mètres)
+    TRANSFER_DISTANCE_THRESHOLD = 0.4  # km (400 mètres)
     WALK_SPEED_KMH = 5  # vitesse à pied moyenne
 
     transfers = []
+    transfer_edges = set()
 
     # Préparer un mapping stop -> routes
     stop_routes = (
@@ -369,6 +385,12 @@ def main():
     )
 
     stops_list = stops_nodes.to_dict(orient="records")
+    stop_coords = (
+        stops_nodes
+        .drop_duplicates(subset="stopId", keep="first")
+        .set_index("stopId")[["lat", "lon"]]
+        .to_dict("index")
+    )
 
     for i, s1 in enumerate(stops_list):
         for s2 in stops_list[i + 1:]:
@@ -406,6 +428,34 @@ def main():
                 "distance_km": dist,
                 "time_min": penalty_min
             })
+
+            transfer_edges.add((s1["stopId"], s2["stopId"]))
+            transfer_edges.add((s2["stopId"], s1["stopId"]))
+
+    for stop_a, stop_b in same_station_pairs:
+        coords_a = stop_coords.get(stop_a)
+        coords_b = stop_coords.get(stop_b)
+        if not coords_a or not coords_b:
+            continue
+
+        dist = haversine(
+            coords_a["lon"], coords_a["lat"],
+            coords_b["lon"], coords_b["lat"]
+        )
+
+        penalty_min = (dist / WALK_SPEED_KMH) * 60
+
+        for start_id, end_id in ((stop_a, stop_b), (stop_b, stop_a)):
+            if (start_id, end_id) in transfer_edges:
+                continue
+
+            transfers.append({
+                ":START_ID": start_id,
+                ":END_ID": end_id,
+                "distance_km": dist,
+                "time_min": penalty_min
+            })
+            transfer_edges.add((start_id, end_id))
 
     transfer_df = pd.DataFrame(transfers)
     transfer_df.to_csv(OUTPUT_DIR / "transfer.csv", index=False)

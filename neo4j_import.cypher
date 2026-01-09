@@ -2,25 +2,25 @@ CREATE CONSTRAINT stop_id_unique IF NOT EXISTS
 FOR (s:Stop)
 REQUIRE s.stopId IS UNIQUE;
 
+CREATE INDEX stop_name_index IF NOT EXISTS
+FOR (s:Stop)
+ON (s.name);
+
+
+
 CREATE CONSTRAINT station_id_unique IF NOT EXISTS
 FOR (st:Station)
 REQUIRE st.stationId IS UNIQUE;
 
+CREATE INDEX station_name IF NOT EXISTS
+FOR (s:Station)
+ON (s.name);
+
+
+
 CREATE CONSTRAINT route_id_unique IF NOT EXISTS
 FOR (r:Route)
 REQUIRE r.routeId IS UNIQUE;
-
-CREATE CONSTRAINT operator_name_unique IF NOT EXISTS
-FOR (o:Operator)
-REQUIRE o.name IS UNIQUE;
-
-CREATE CONSTRAINT commune_insee_unique IF NOT EXISTS
-FOR (c:Commune)
-REQUIRE c.insee IS UNIQUE;
-
-CREATE INDEX stop_name_index IF NOT EXISTS
-FOR (s:Stop)
-ON (s.name);
 
 CREATE INDEX route_mode_index IF NOT EXISTS
 FOR (r:Route)
@@ -30,9 +30,23 @@ CREATE INDEX route_operator_index IF NOT EXISTS
 FOR (r:Route)
 ON (r.operator);
 
-CREATE INDEX station_name IF NOT EXISTS
-FOR (s:Station)
-ON (s.name);
+
+
+CREATE CONSTRAINT operator_name_unique IF NOT EXISTS
+FOR (o:Operator)
+REQUIRE o.name IS UNIQUE;
+
+
+
+CREATE CONSTRAINT commune_insee_unique IF NOT EXISTS
+FOR (c:Commune)
+REQUIRE c.insee IS UNIQUE;
+
+CREATE INDEX commune_name_index IF NOT EXISTS
+FOR (c:Commune)
+ON (c.name);
+
+
 
 LOAD CSV WITH HEADERS FROM 'file:///stops.csv' AS row
 MERGE (s:Stop {stopId: row.stopId})
