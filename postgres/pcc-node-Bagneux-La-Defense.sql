@@ -21,8 +21,6 @@ WITH RECURSIVE shortest_path_stops(current_stop_id, path_ids, path_names, depth,
     FROM connections c
     JOIN shortest_path_stops sp ON c.start_stop_id = sp.current_stop_id
     JOIN stops s ON c.end_stop_id = s.stop_id
-    WHERE sp.depth < 20
-      AND NOT c.end_stop_id = ANY(sp.path_ids)
 )
 
 SELECT 
