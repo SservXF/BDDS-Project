@@ -12,6 +12,8 @@ Les données brutes obtenues à partir des API sont au format CSV et nécessiten
 
 Pour exécuter le script de transformation, assurez-vous d'avoir installé les dépendances nécessaires listées dans le fichier `requirements.txt`. Vous pouvez installer ces dépendances en utilisant la commande suivante :
 
+(PS : Il est recommandé d'utiliser un environnement virtuel Python pour gérer les dépendances.)
+
 ```bash
 pip install -r requirements.txt
 ```

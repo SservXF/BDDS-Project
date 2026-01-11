@@ -1,6 +1,7 @@
 import argparse
 import json
 import math
+from collections import defaultdict
 from pathlib import Path
 from typing import Optional
 from urllib import request
@@ -20,7 +21,7 @@ import pandas as pd
 STOPS_FILE = "stops_routes.csv"
 ROUTES_FILE = "routes_shapes.csv"
 OUTPUT_DIR = Path("neo4j_csv")
-MERGE_DISTANCE_KM = 0.12  # rayon de fusion des quais homonymes (~120 m)
+PLATFORM_MERGE_DISTANCE_KM = 0.001  # 1 m pour fusionner les quais d'un même stop
 
 STOPS_URL = (
     "https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/"
@@ -81,6 +82,81 @@ def project_stop_on_line(stop_point, line):
     projected = line.project(stop_point)
     return projected
 
+
+def first_not_null(series: pd.Series):
+    non_null = series.dropna()
+    if not non_null.empty:
+        return non_null.iloc[0]
+    return series.iloc[0] if len(series) else None
+
+
+def merge_close_platforms(stops_df: pd.DataFrame, distance_km: float = PLATFORM_MERGE_DISTANCE_KM) -> pd.DataFrame:
+    if stops_df.empty:
+        return stops_df
+
+    df = stops_df.copy().reset_index(drop=True)
+    df["_group_key"] = (
+        df["stop_name"].fillna("").str.strip().str.lower()
+        + "|"
+        + df["Code_insee"].fillna("").astype(str)
+    )
+
+    parent = list(range(len(df)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra == rb:
+            return
+        if ra < rb:
+            parent[rb] = ra
+        else:
+            parent[ra] = rb
+
+    for _, group in df.groupby("_group_key"):
+        idxs = group.index.to_list()
+        if len(idxs) < 2:
+            continue
+        for i in range(len(idxs) - 1):
+            idx_i = idxs[i]
+            lon_i = df.at[idx_i, "stop_lon"]
+            lat_i = df.at[idx_i, "stop_lat"]
+            for j in range(i + 1, len(idxs)):
+                idx_j = idxs[j]
+                dist = haversine(
+                    lon_i,
+                    lat_i,
+                    df.at[idx_j, "stop_lon"],
+                    df.at[idx_j, "stop_lat"]
+                )
+                if dist <= distance_km:
+                    union(idx_i, idx_j)
+
+    components = defaultdict(list)
+    for idx in range(len(df)):
+        components[find(idx)].append(idx)
+
+    merged_quays = sum(max(0, len(members) - 1) for members in components.values())
+
+    for members in components.values():
+        canonical_id = df.loc[members, "stop_id"].iloc[0]
+        mean_lat = df.loc[members, "stop_lat"].mean()
+        mean_lon = df.loc[members, "stop_lon"].mean()
+        for idx in members:
+            df.at[idx, "stop_id"] = canonical_id
+            df.at[idx, "stop_lat"] = mean_lat
+            df.at[idx, "stop_lon"] = mean_lon
+
+    if merged_quays:
+        print(f"Fusion de {merged_quays} quais trop proches (< {distance_km * 1000:.0f} m)")
+
+    return df.drop(columns="_group_key")
+
 def main():
     parser = argparse.ArgumentParser(description="Génère les CSV Neo4j pour IDFM")
     parser.add_argument("--stops", dest="stops", help="Chemin du CSV des arrêts", default=None)
@@ -91,6 +167,7 @@ def main():
     routes_path = resolve_data_file(args.routes, ROUTES_FILE, ROUTES_URL, "routes")
 
     stops_df = pd.read_csv(stops_path, sep=";", low_memory=False)
+    stops_df = merge_close_platforms(stops_df)
     routes_df = pd.read_csv(routes_path, sep=";", low_memory=False)
 
     # =========================
@@ -99,15 +176,15 @@ def main():
 
     # ---- Stops
     stops_nodes = (
-        stops_df[[
-            "stop_id",
-            "stop_name",
-            "stop_lat",
-            "stop_lon",
-            "Nom_commune",
-            "Code_insee"
-        ]]
-        .drop_duplicates()
+        stops_df
+        .groupby("stop_id", as_index=False)
+        .agg({
+            "stop_name": first_not_null,
+            "stop_lat": "mean",
+            "stop_lon": "mean",
+            "Nom_commune": first_not_null,
+            "Code_insee": first_not_null
+        })
         .rename(columns={
             "stop_id": "stopId",
             "stop_name": "name",
@@ -265,6 +342,7 @@ def main():
     # =========================
 
     next_rows = []
+    existing_next_edges = set()
     same_station_pairs = set()
 
     for _, route in routes_df.iterrows():
@@ -310,6 +388,12 @@ def main():
 
             projected_stops.sort(key=lambda x: x["proj"])
 
+            branch_pairs = {
+                (projected_stops[idx]["stop_id"], projected_stops[idx + 1]["stop_id"])
+                for idx in range(len(projected_stops) - 1)
+                if projected_stops[idx]["stop_id"] != projected_stops[idx + 1]["stop_id"]
+            }
+
             for i in range(len(projected_stops) - 1):
                 a = projected_stops[i]
                 b = projected_stops[i + 1]
@@ -333,7 +417,7 @@ def main():
 
                 synthetic_time_min = (dist / speed) * 60
 
-                next_rows.append({
+                segment = {
                     "from": a["stop_id"],
                     "to": b["stop_id"],
                     "routeId": route_id,
@@ -341,17 +425,21 @@ def main():
                     "mode": mode,
                     "distance_km": dist,
                     "time_min": synthetic_time_min
-                })
+                }
 
-                next_rows.append({
-                    "from": b["stop_id"],
-                    "to": a["stop_id"],
-                    "routeId": route_id,
-                    "segment_index": i,
-                    "mode": mode,
-                    "distance_km": dist,
-                    "time_min": synthetic_time_min
-                })
+                edge_key = (route_id, segment["from"], segment["to"])
+                if edge_key in existing_next_edges:
+                    continue
+
+                next_rows.append(segment)
+                existing_next_edges.add(edge_key)
+
+                reverse_key = (route_id, segment["to"], segment["from"])
+                if (segment["to"], segment["from"]) in branch_pairs and reverse_key not in existing_next_edges:
+                    rev_segment = segment.copy()
+                    rev_segment["from"], rev_segment["to"] = segment["to"], segment["from"]
+                    next_rows.append(rev_segment)
+                    existing_next_edges.add(reverse_key)
 
     next_stop_df = pd.DataFrame(next_rows)
 
